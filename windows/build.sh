@@ -55,11 +55,18 @@ sed -i 's#"assets/default.xex"#"game/default.xex"#' "$P/launcher/launcher.toml"
 cp "$SRC/settings/gamecontrollerdb.txt" "$P/"
 cp "$SRC/settings/mapping.toml" "$P/settings/"
 # Settings for the handheld:
-#  - Direct3D 12 through xenos, the renderer tried on it (the launcher offers the others);
+#  - the native renderer on Vulkan, upstream's default (0.2.0 had Direct3D 12);
+#  - objects whose pipelines are still being created aren't left out of the picture:
+#    depth-only draws always wait, others 2 ms, and an unfinished picture is held
+#    back for up to 1 s (with upstream's values bodies, walls and floors were
+#    missing on the first run of a place, with leftovers of older surfaces);
 #  - no tearing;
 #  - the game is told 60 Hz whatever the panel runs at, as the console would.
 # frame_stats_interval logs frame times every 5 s, to see drops in a player's log.
-sed -E 's/^(gpu_plugin = ).*/\1"xenos"/; s/^(graphics_backend = ).*/\1"d3d12"/
+sed -E 's/^(gpu_plugin = ).*/\1"native"/; s/^(graphics_backend = ).*/\1"vulkan"/
+        s/^(async_shader_compilation = true).*/\1\nasync_pipeline_wait_ms = 2/
+        s/^(async_depth_only_pipelines = ).*/\1false/
+        s/^(vulkan_async_skip_incomplete_frames = ).*/\1true\nvulkan_async_skip_incomplete_frames_ms = 1000/
         s/^(d3d12_allow_variable_refresh_rate_and_tearing = ).*/\1false/
         s/^(wet_match_display_refresh = ).*/\1false/
         s/^#(frame_stats_interval = 5)/\1/' "$SRC/settings/hardware.toml" > "$P/settings/hardware.toml"

@@ -13,7 +13,7 @@ settings\  hardware.toml (graphics) and mapping.toml (controls); the launcher ed
 
 GOOD TO KNOW
 Frame rate limit is 60. It needs VSync on: with VSync off the videos skip frames.
-Renderer "Emulated" with D3D12 is the default here. "Native" (Vulkan) is newer and may be faster.
+Renderer "Native" (Vulkan) is the default here. "Emulated" is the older one and may be slower.
 Resolution scale: 1x = 720p, 2x = 1440p. Use 1x if the frame rate is low.
 
 Needs the Microsoft Visual C++ 2015-2022 x64 runtime.

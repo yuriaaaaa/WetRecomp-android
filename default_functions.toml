@@ -15,6 +15,9 @@
 0x82F898D0 = {}
 0x82D43F78 = {}
 
+# Audio start-up failure path (no audio device): called through a pointer.
+0x82FFD4C8 = {}
+
 # startup
 0x83347B48 = {}
 0x83356DB8 = {}

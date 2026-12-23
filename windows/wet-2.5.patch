@@ -1,0 +1,76 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0f0e5e8..7f5c992 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -15,7 +15,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/fix_symlinks.cmake)
+ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_optimizations.cmake)
+ 
+ # Build ReXGlue SDK from source (git submodule)
+-set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk" CACHE PATH "Path to rexglue-sdk source tree" FORCE)
++set(WET_REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk" CACHE PATH "rexglue-sdk source tree to build (windows/build.sh passes a patched copy)")
++set(REXSDK_DIR "${WET_REXSDK_DIR}" CACHE PATH "Path to rexglue-sdk source tree" FORCE)
+ 
+ # Enable both graphics backends
+ if(WIN32)
+diff --git a/default_functions.toml b/default_functions.toml
+index baf5961..97e056f 100644
+--- a/default_functions.toml
++++ b/default_functions.toml
+@@ -49,3 +49,5 @@
+ 0x828D6C38 = {}
+ 0x82983F78 = {}
+ 0x82B015D0 = {}
++# Audio start-up failure path (no audio device): called through a pointer.
++0x82FFD4C8 = {}
+diff --git a/src/utils.h b/src/utils.h
+index 31e052d..4fbedef 100644
+--- a/src/utils.h
++++ b/src/utils.h
+@@ -8,11 +8,22 @@
+ 
+ namespace utils
+ {
++  // An installed copy (windows/build.sh package) has portable.txt next to the exe:
++  // settings/, game/, user/, cache/ and logs/ then all live in that folder.
++  static bool IsPortable()
++  {
++    return std::filesystem::exists(rex::filesystem::GetExecutableFolder() / "portable.txt");
++  }
++
+   // Find the repository root by walking up from the executable location
+   static std::filesystem::path RepoRoot()
+   {
+     namespace fs = std::filesystem;
+     fs::path dir = rex::filesystem::GetExecutableFolder();
++    if (IsPortable())
++    {
++      return dir;
++    }
+     for (int i = 0; i < 6 && !dir.empty() && dir.has_parent_path(); ++i)
+     {
+       if (fs::exists(dir / "wetrecomp_manifest.toml") || fs::exists(dir / "assets"))
+diff --git a/src/wetrecomp_app.h b/src/wetrecomp_app.h
+index c03de4b..ec76a53 100644
+--- a/src/wetrecomp_app.h
++++ b/src/wetrecomp_app.h
+@@ -118,7 +118,19 @@ public:
+     // before any config file loads, so it's already non-empty here if set.
+     if (paths.game_data_root.empty())
+     {
+-      paths.game_data_root = utils::RepoRoot() / "assets";
++      paths.game_data_root = utils::RepoRoot() / (utils::IsPortable() ? "game" : "assets");
++    }
++    if (utils::IsPortable())
++    {
++      // Keep saves and the shader cache with the game unless given on the command line.
++      if (REXCVAR_GET(user_data_root).empty())
++      {
++        paths.user_data_root = utils::RepoRoot() / "user";
++      }
++      if (REXCVAR_GET(cache_root).empty())
++      {
++        paths.cache_root = utils::RepoRoot() / "cache";
++      }
+     }
+ 
+     // Hardware/rendering settings become the SDK's primary config file, so

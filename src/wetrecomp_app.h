@@ -102,7 +102,19 @@ public:
     // before any config file loads, so it's already non-empty here if set.
     if (paths.game_data_root.empty())
     {
-      paths.game_data_root = utils::RepoRoot() / "assets";
+      paths.game_data_root = utils::RepoRoot() / (utils::IsPortable() ? "game" : "assets");
+    }
+    if (utils::IsPortable())
+    {
+      // Keep saves and the shader cache with the game unless given on the command line.
+      if (REXCVAR_GET(user_data_root).empty())
+      {
+        paths.user_data_root = utils::RepoRoot() / "user";
+      }
+      if (REXCVAR_GET(cache_root).empty())
+      {
+        paths.cache_root = utils::RepoRoot() / "cache";
+      }
     }
 
     // Hardware/rendering settings become the SDK's primary config file, so

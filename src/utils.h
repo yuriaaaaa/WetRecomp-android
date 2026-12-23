@@ -8,6 +8,17 @@
 
 namespace utils
 {
+  // An installed copy (windows/build.sh package) has portable.txt next to the exe:
+  // settings/, game/, user/, cache/ and logs/ then all live in that folder.
+  static bool IsPortable()
+  {
+#if defined(__ANDROID__)
+    return false;
+#else
+    return std::filesystem::exists(rex::filesystem::GetExecutableFolder() / "portable.txt");
+#endif
+  }
+
   // Find the repository root by walking up from the executable location
   static std::filesystem::path RepoRoot()
   {
@@ -18,6 +29,10 @@ namespace utils
     return rex::filesystem::GetExecutableFolder();
 #endif
     fs::path dir = rex::filesystem::GetExecutableFolder();
+    if (IsPortable())
+    {
+      return dir;
+    }
     for (int i = 0; i < 6 && !dir.empty() && dir.has_parent_path(); ++i)
     {
       if (fs::exists(dir / "wetrecomp_manifest.toml") || fs::exists(dir / "assets"))

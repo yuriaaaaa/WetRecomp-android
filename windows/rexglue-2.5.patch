@@ -1,0 +1,229 @@
+diff --git a/include/rex/codegen/function_types.h b/include/rex/codegen/function_types.h
+index 8c6772df..d7edd175 100644
+--- a/include/rex/codegen/function_types.h
++++ b/include/rex/codegen/function_types.h
+@@ -187,6 +187,15 @@ struct ExceptionInfo {
+ //=============================================================================
+ // Call Target - Resolved destination of a call/jump
+ //=============================================================================
++// What call edges and unresolved jumps have ever pointed at. Adding or removing a
++// function has to visit every other one only if something pointed at it, which is
++// rare; without this check both are linear in the number of functions. Entries are
++// never taken out, so a stale one only costs a visit. Codegen is single-threaded.
++struct EdgeHistory {
++  static inline std::unordered_set<uint32_t> unresolved;
++  static inline std::unordered_set<const FunctionNode*> functions;
++};
++
+ struct CallTarget {
+   struct ToFunction {
+     FunctionNode* node;
+@@ -211,11 +220,17 @@ struct CallTarget {
+     return nullptr;
+   }
+ 
+-  static CallTarget function(FunctionNode* fn) { return {ToFunction{fn}}; }
++  static CallTarget function(FunctionNode* fn) {
++    EdgeHistory::functions.insert(fn);
++    return {ToFunction{fn}};
++  }
+   static CallTarget import(uint32_t addr, std::string name) {
+     return {ToImport{addr, std::move(name)}};
+   }
+-  static CallTarget unresolved(uint32_t addr) { return {Unresolved{addr}}; }
++  static CallTarget unresolved(uint32_t addr) {
++    EdgeHistory::unresolved.insert(addr);
++    return {Unresolved{addr}};
++  }
+ };
+ 
+ //=============================================================================
+diff --git a/src/codegen/function_graph.cpp b/src/codegen/function_graph.cpp
+index 2e843db8..d96743b8 100644
+--- a/src/codegen/function_graph.cpp
++++ b/src/codegen/function_graph.cpp
+@@ -195,6 +195,7 @@ void FunctionNode::addJumpTable(JumpTable jt) {
+ 
+ void FunctionNode::addUnresolvedJump(uint32_t site, uint32_t target, bool isCall,
+                                      bool conditional) {
++  EdgeHistory::unresolved.insert(target);
+   unresolvedJumps_.push_back({site, target, isCall, conditional});
+ }
+ 
+@@ -1029,9 +1030,11 @@ bool FunctionGraph::removeFunction(uint32_t entryPoint) {
+   // unresolved-target path instead.
+   FunctionNode* dying = it->second.get();
+   size_t unresolved = 0;
+-  for (auto& [otherBase, otherNode] : functions_) {
+-    if (otherNode.get() != dying) {
+-      unresolved += otherNode->unresolveCallsTo(dying);
++  if (EdgeHistory::functions.contains(dying)) {
++    for (auto& [otherBase, otherNode] : functions_) {
++      if (otherNode.get() != dying) {
++        unresolved += otherNode->unresolveCallsTo(dying);
++      }
+     }
+   }
+   if (unresolved) {
+@@ -1574,6 +1577,9 @@ TargetKind FunctionGraph::classifyTarget(uint32_t target, uint32_t callerAddr,
+ }
+ 
+ void FunctionGraph::notifyFunctionAdded(FunctionNode* newFunction) {
++  if (!EdgeHistory::unresolved.contains(newFunction->base())) {
++    return;
++  }
+   for (auto& [base, node] : functions_) {
+     if (node.get() != newFunction && node->isPending()) {
+       node->tryResolveAgainst(newFunction);
+diff --git a/src/codegen/phase_gapfill.cpp b/src/codegen/phase_gapfill.cpp
+index 2d3443f4..2e44772a 100644
+--- a/src/codegen/phase_gapfill.cpp
++++ b/src/codegen/phase_gapfill.cpp
+@@ -390,6 +390,44 @@ std::vector<uint32_t> gapFillCodeRegions(CodegenContext& ctx, const std::vector<
+   return created;
+ }
+ 
++// The functions in address order, to find those that contain an address without
++// walking all of them for each candidate.
++class ContainingFunctions {
++ public:
++  explicit ContainingFunctions(const FunctionGraph& graph) {
++    for (const auto& [base, node] : graph.functions())
++      entries_.push_back({base, 0, &*node});
++    std::sort(entries_.begin(), entries_.end(),
++              [](const Entry& a, const Entry& b) { return a.base < b.base; });
++    uint32_t end = 0;
++    for (auto& entry : entries_) {
++      end = std::max(end, entry.node->base() + entry.node->size());
++      entry.max_end = end;
++    }
++  }
++
++  // True if `match` accepts a function that contains `addr`.
++  template <typename Match>
++  bool Any(uint32_t addr, Match&& match) const {
++    auto it = std::upper_bound(entries_.begin(), entries_.end(), addr,
++                               [](uint32_t value, const Entry& e) { return value < e.base; });
++    while (it != entries_.begin() && std::prev(it)->max_end > addr) {
++      --it;
++      if (it->node->containsAddress(addr) && match(it->base, *it->node))
++        return true;
++    }
++    return false;
++  }
++
++ private:
++  struct Entry {
++    uint32_t base;
++    uint32_t max_end;
++    const FunctionNode* node;
++  };
++  std::vector<Entry> entries_;
++};
++
+ // Drops the candidates of this pass that turned out not to be functions of
+ // their own and remembers them so later passes leave them alone:
+ //  - a gap piece another function's blocks already contain;
+@@ -401,6 +439,7 @@ std::vector<uint32_t> dropFalseEntries(CodegenContext& ctx, const std::vector<ui
+                                        std::unordered_set<uint32_t>& rejected) {
+   auto& graph = ctx.graph;
+   auto coverage = buildCoverage(graph);
++  const ContainingFunctions containing(graph);
+   std::vector<uint32_t> toRemove;
+   for (uint32_t addr : candidates) {
+     auto* node = graph.getFunction(addr);
+@@ -408,12 +447,9 @@ std::vector<uint32_t> dropFalseEntries(CodegenContext& ctx, const std::vector<ui
+       continue;
+     bool falseEntry = false;
+     if (node->authority() == FunctionAuthority::GAP_FILL) {
+-      for (const auto& [otherAddr, other] : graph.functions()) {
+-        if (otherAddr != addr && other->containsAddress(addr) && !other->blocks().empty()) {
+-          falseEntry = true;
+-          break;
+-        }
+-      }
++      falseEntry = containing.Any(addr, [addr](uint32_t otherAddr, const FunctionNode& other) {
++        return otherAddr != addr && !other.blocks().empty();
++      });
+     }
+     for (const auto& jump : node->unresolvedJumps()) {
+       if (falseEntry)
+@@ -554,28 +590,20 @@ size_t registerPointerTargets(CodegenContext& ctx, const std::vector<uint32_t>&
+ 
+ void cleanupAbsorbedGapFills(CodegenContext& ctx) {
+   auto& graph = ctx.graph;
++  const ContainingFunctions containing(graph);
+   std::vector<uint32_t> toRemove;
+ 
+   for (const auto& [addr, node] : graph.functions()) {
+     if (node->authority() != FunctionAuthority::GAP_FILL)
+       continue;
+ 
+-    for (const auto& [otherAddr, otherNode] : graph.functions()) {
+-      if (otherAddr == addr)
+-        continue;
+-      if (!otherNode->containsAddress(addr))
+-        continue;
+-
+-      // This GAP_FILL is inside another function's blocks
+-      if (otherNode->authority() != FunctionAuthority::GAP_FILL) {
+-        // Absorbed by higher authority - remove
+-        toRemove.push_back(addr);
+-        break;
+-      } else if (otherAddr < addr) {
+-        // Both GAP_FILL, other has lower address - it survives
+-        toRemove.push_back(addr);
+-        break;
+-      }
++    // Inside another function's blocks: a higher authority absorbs it, and of two
++    // GAP_FILL functions the one at the lower address survives.
++    if (containing.Any(addr, [addr](uint32_t otherAddr, const FunctionNode& other) {
++          return otherAddr != addr &&
++                 (other.authority() != FunctionAuthority::GAP_FILL || otherAddr < addr);
++        })) {
++      toRemove.push_back(addr);
+     }
+   }
+ 
+diff --git a/src/graphics/d3d11/command_processor.cpp b/src/graphics/d3d11/command_processor.cpp
+index f0585c99..97261b63 100644
+--- a/src/graphics/d3d11/command_processor.cpp
++++ b/src/graphics/d3d11/command_processor.cpp
+@@ -983,7 +983,8 @@ bool D3D11CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     // Pixel shaders fetch vertices too, at indices they compute, so their
+     // buffers are requested whole (xenia-canary fc87e0269, xenia-edge
+     // fd3d33545: a pixel shader read stale shared memory).
+-    uint32_t vfetch_bitmap_pixel[rex::countof(constant_map_vertex.vertex_fetch_bitmap)] = {};
++    uint32_t vfetch_bitmap_pixel[sizeof(Shader::ConstantRegisterMap::vertex_fetch_bitmap) /
++                                 sizeof(uint32_t)] = {};
+     if (pixel_shader) {
+       std::memcpy(vfetch_bitmap_pixel, pixel_shader->constant_register_map().vertex_fetch_bitmap,
+                   sizeof(vfetch_bitmap_pixel));
+diff --git a/src/graphics/d3d12/command_processor.cpp b/src/graphics/d3d12/command_processor.cpp
+index cfe34519..6cfb2ee2 100644
+--- a/src/graphics/d3d12/command_processor.cpp
++++ b/src/graphics/d3d12/command_processor.cpp
+@@ -2846,7 +2846,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
+     // Pixel shaders fetch vertices too, at indices they compute, so their
+     // buffers are requested whole (xenia-canary fc87e0269, xenia-edge
+     // fd3d33545: a pixel shader read stale shared memory).
+-    uint32_t vfetch_bitmap_pixel[rex::countof(constant_map_vertex.vertex_fetch_bitmap)] = {};
++    uint32_t vfetch_bitmap_pixel[sizeof(Shader::ConstantRegisterMap::vertex_fetch_bitmap) /
++                                 sizeof(uint32_t)] = {};
+     if (pixel_shader) {
+       std::memcpy(vfetch_bitmap_pixel, pixel_shader->constant_register_map().vertex_fetch_bitmap,
+                   sizeof(vfetch_bitmap_pixel));
+diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
+index 4c53ac67..c0d1251f 100644
+--- a/src/graphics/vulkan/command_processor.cpp
++++ b/src/graphics/vulkan/command_processor.cpp
+@@ -5005,7 +5005,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+     // Pixel shaders fetch vertices too, at indices they compute, so their
+     // buffers are requested whole (xenia-canary fc87e0269, xenia-edge
+     // fd3d33545: a pixel shader read stale shared memory).
+-    uint32_t vfetch_bitmap_pixel[rex::countof(constant_map_vertex.vertex_fetch_bitmap)] = {};
++    uint32_t vfetch_bitmap_pixel[sizeof(Shader::ConstantRegisterMap::vertex_fetch_bitmap) /
++                                 sizeof(uint32_t)] = {};
+     if (pixel_shader) {
+       std::memcpy(vfetch_bitmap_pixel, pixel_shader->constant_register_map().vertex_fetch_bitmap,
+                   sizeof(vfetch_bitmap_pixel));

@@ -1,0 +1,13 @@
+diff --git a/simde/x86/sse.h b/simde/x86/sse.h
+index a8855f5..f52fb91 100644
+--- a/simde/x86/sse.h
++++ b/simde/x86/sse.h
+@@ -4754,7 +4754,7 @@ void
+ simde_mm_stream_pi (simde__m64* mem_addr, simde__m64 a) {
+   #if defined(SIMDE_X86_SSE_NATIVE) && defined(SIMDE_X86_MMX_NATIVE)
+     _mm_stream_pi(HEDLEY_REINTERPRET_CAST(__m64*, mem_addr), a);
+-  #elif HEDLEY_HAS_BUILTIN(__builtin_nontemporal_store) && ( \
++  #elif HEDLEY_HAS_BUILTIN(__builtin_nontemporal_store) && !defined(_MSC_VER) && ( \
+       defined(SIMDE_ARM_NEON_A32V7_NATIVE) || defined(SIMDE_MIPS_LOONGSON_MMI_NATIVE) || \
+       defined(SIMDE_VECTOR_SUBSCRIPT))
+     __builtin_nontemporal_store(a, mem_addr);

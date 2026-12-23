@@ -15,7 +15,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/fix_symlinks.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_optimizations.cmake)
 
 # Build ReXGlue SDK from source (git submodule)
-set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk" CACHE PATH "Path to rexglue-sdk source tree" FORCE)
+set(WET_REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk" CACHE PATH "rexglue-sdk source tree to build (windows/build.sh passes a patched copy)")
+set(REXSDK_DIR "${WET_REXSDK_DIR}" CACHE PATH "Path to rexglue-sdk source tree" FORCE)
 
 # Enable both graphics backends
 if(WIN32)
